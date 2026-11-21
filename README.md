@@ -3,33 +3,35 @@ yet another anagram algorithm, this time in Rust
 
 ## Usage
 
-The text provided by `--help-long`.
+The text provided by `--help`:
 ```
-USAGE:
-    rana [FLAGS] [OPTIONS] <word>
+anagram discovery tool
 
-FLAGS:
-    -w, --words-in     Returns the set of words composable from the letters in the input phrase
-        --strict       When finding --words-in, returns only words that occur in some anagram
-        --prove        Like --strict, but emits a phrase proving this word occurs in an anagram.
-    -h, --help         Prints help information
-        --help-long    Prints *detailed* help information
-    -C, --no-cache     Do not cache partial results (this saves memory and costs speed)
-    -r, --random       (Partially) shuffle order of discovery
-        --ribbit       Ego sum
-    -V, --version      Prints version information
+Usage: rana [OPTIONS] [word]...
 
-OPTIONS:
-    -d, --dictionary <file>          A line-delimited list of words usable in anagrams [default: ~/.anagram-dictionary.txt]
-    -x, --exclude <word>...          Exclude this word from anagrams
-    -i, --include <word>...          Include this word in the anagrams
-    -l, --limit <n>                  Only find this many anagrams
-    -m, --minimum-word-length <n>    Words in anagrams must be at least this long
-    -t, --threads <n>                The number of threads to use during anagram collection [default: 8]
+Arguments:
+  [word]...  The words for which you want an anagram
 
-ARGS:
-    <word>...    The words for which you want an anagram
+Options:
+  -d, --dictionary <file>        A line-delimited list of words usable in anagrams [default: ~/.anagram-dictionary.txt]
+  -w, --words-in                 Returns the set of words composable from the letters in the input phrase
+      --strict                   When finding --words-in, returns only words that occur in some anagram
+      --prove                    Like --strict, but emits a phrase proving this word occurs in an anagram
+  -i, --include <word>           Include this word in the anagrams
+  -x, --exclude <word>           Exclude this word from anagrams
+  -t, --threads <n>              The number of threads to use during anagram collection [default: 16]
+  -l, --limit <n>                Only find this many anagrams
+  -m, --minimum-word-length <n>  Words in anagrams must be at least this long
+  -C, --no-cache                 Do not cache partial results (this saves memory and costs speed)
+  -r, --random                   (Partially) shuffle order of discovery
+      --help-long                Prints *detailed* help information
+      --ribbit                   Ego sum
+  -h, --help                     Print help
+  -V, --version                  Print version
+```
 
+The text provided by `--help-long`:
+```
 Rana generates all the possible anagrams from a given phrase and
 dictionary. Note "given some dictionary." Rana does not have a word list
 built in. You must tell it what words it may use in an anagram. I have made
@@ -93,12 +95,12 @@ things going on, you can limit the number of available threads to reduce the
 load your kernel has to deal with.
 
 Rana also uses a dynamic programming algorithm to reduce the complexity of
-finding algorithms for large phrases. This is probably unnecessary for short
+finding anagrams for large phrases. This is probably unnecessary for short
 phrases, though rana provides no lower limit. For larger phrases, like the
 complete alphabet, the cache used by the dynamic programming algorithm may grow
-so large that the process crashes. If you turn off the cache rana will use
-a constant amount of memory, though it may take considerably longer to find all
-anagrams.
+so large that the process runs out of memory. If you turn off the cache rana will
+use a constant amount of memory, though it may take considerably longer to find
+all anagrams.
 
 Text Normalization
 
@@ -111,7 +113,7 @@ Here is the actual code that does this:
             .to_lowercase()
             .chars()
             .filter(|c| c.is_alphabetic())
-            .collect::<String>()
+            .collect()
     }
 
 I have not tested what this will do for something like ß or Í. You may want to
@@ -119,23 +121,11 @@ normalize the text yourself before you give it to rana.
 
 NOTE:
 
-The caching algorithm treats character counts as long base-10 numbers. So, for
-example, "cat" might be 111 if "c" is 100s, "a" is 10s, and "t" is 1s. Then
-"cad" might be 1110 -- "d" is 1000s, and there is one of them, but there is no
-"t", so the 1s place is 0. If you have a phrase, like
-
-    "Dhrtaraashtra uvaaca, dharmakshetre kurukshetre samavetaa yuyutsavah"
-
-which has 15 a's, the "a" count has to be represented as 5 -- 15 mod 10 is 5. In
-other words, there isn't space in the a's column of the number for all the a's
-in the phrase. It is unlikely that this will ever cause trouble, because for a
-particular phrase you are unlikely to be encounter two sets of character counts
-during processing that have different counts but the same code. Also, a phrase
-this size will consume so much cache space that the process will probably crash
-before you encounter this collision.
-
-Another consideration with caching is that this scheme can only accommodate
-alphabets up to 38 characters in size.
+The cache keys character counts by a 128-bit polynomial hash of the counts
+vector, so it is not limited to small alphabets and cannot confuse two
+different counts that happen to share a digit pattern. Equality checks still
+compare the full counts, so a hash collision could never produce a wrong
+result.
 ```
 
 An example use:
@@ -157,14 +147,22 @@ Rana is available on `crates.io`, so you can install it with a
 
 You can also clone or copy this project to your machine and run
 `cargo build --release` in its directory. This will produce an executable called
-`target/release/rana`. To use the executable you will need a word list. I have
-not checked mine in. You may have a file named something like
-`/usr/share/dict/words` on your computer. If so, this will work, though it may
-have every individual letter in it along with other words, which means if you
-use it as your dictionary that `c a t` will be an anagram of `cat`. You can find
-word lists on-line if you simply search for "word list". The list will need to
-have all the forms you are interested in. Rana cannot infer "cats" from "cat",
-much less "brought" from "bring".
+`target/release/rana`. This requires Rust 1.85 or later (edition 2024). To use
+the executable you will need a word list. The repository bundles one at
+`wordlists/english.txt`; by default rana looks for `~/.anagram-dictionary.txt`.
+You may have a file named something like `/usr/share/dict/words` on your
+computer. If so, this will work, though it may have every individual letter in
+it along with other words, which means if you use it as your dictionary that
+`c a t` will be an anagram of `cat`. You can find word lists on-line if you
+simply search for "word list". The list will need to have all the forms you are
+interested in. Rana cannot infer "cats" from "cat", much less "brought" from
+"bring".
+
+## Development
+
+    cargo test          # unit + integration tests
+    cargo clippy        # lint-clean
+    cargo run --release --example size   # show the dictionary trie's memory footprint
 
 ## History and Credits
 
@@ -174,3 +172,8 @@ that this is particularly good or idiomatic Rust. It is the fist significant
 bit of Rust I've ever written. To the extent that this is good Rust, the credit
 is entirely due to @TurkeyMcMac, who knows Rust much better than I do and could
 generally tell me when I was doing something particularly stupid.
+
+Version 2.0 (2026) modernized the codebase: edition 2024, clap 4, a compact
+sorted-pairs trie layout (~60% smaller dictionary trie), a shared memoization
+cache, a collision-free 128-bit cache hash, and a real test suite. See
+`CHANGES.md` for details.

@@ -1,6 +1,5 @@
-target
-Cargo.lock
-pangrams.txt
+/target
 .DS_Store
+pangrams.txt
 tokamak.toml
-
+src/tokamak.toml

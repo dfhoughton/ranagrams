@@ -1,109 +1,63 @@
-//! efficient representation of word lists
+//! Efficient representation of word lists.
 
-// use rand::rngs::StdRng;
+use parking_lot::RwLock;
 use rand::seq::SliceRandom;
-use rand::thread_rng;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::mem::size_of;
-use std::sync::{Arc, RwLock};
-use util::{CharCount, CharSet, ToDo, Translator};
+use std::sync::Arc;
+use crate::util::{CharCount, CharSet, ToDo, Translator};
+
+/// The cached result of extracting words from a `CharCount`: pairs of a word
+/// (in numeric representation) and the residual `CharCount`.
+pub type WordList = Arc<Vec<(Arc<Vec<usize>>, Arc<CharCount>)>>;
 
 /// The magical boundary between words and numbers, a `Trie` wraps a `TrieNode`
 /// and various things used for stringification, destringification, and various
 /// caches and denormalizations.
+///
+/// The cache is held behind an `Arc`, so cloning a `Trie` shares the cache
+/// instead of deep-copying it.
+#[derive(Clone)]
 pub struct Trie {
     pub root: TrieNode,
     pub translator: Translator,
-    pub cache: RwLock<HashMap<Arc<CharCount>, Arc<Vec<(Arc<Vec<usize>>, Arc<CharCount>)>>>>,
+    pub cache: Arc<RwLock<HashMap<Arc<CharCount>, WordList>>>,
     pub use_cache: bool,
     pub shuffle: bool,
-    empty_list: Arc<Vec<(Arc<Vec<usize>>, Arc<CharCount>)>>,
-    powers_of_ten: Vec<u128>,
+    empty_list: WordList,
 }
 
 impl Trie {
     pub fn new(root: TrieNode, translator: Translator, use_cache: bool, shuffle: bool) -> Trie {
-        let powers_of_ten = if use_cache {
-            let n = translator.alphabet_size();
-            if n > 38 {
-                panic!("the cache only works with alphabets of 38 characters or fewer")
-            }
-            let mut powers_of_ten = Vec::with_capacity(n);
-            let mut p: u128 = 1;
-            for _ in 0..n {
-                powers_of_ten.push(p);
-                p = p * 10;
-            }
-            powers_of_ten
-        } else {
-            Vec::with_capacity(0)
-        };
         Trie {
             root,
             translator,
             use_cache,
             shuffle,
-            cache: RwLock::new(HashMap::new()),
-            empty_list: Arc::new(Vec::with_capacity(0)),
-            powers_of_ten: powers_of_ten,
+            cache: Arc::new(RwLock::new(HashMap::new())),
+            empty_list: Arc::new(Vec::new()),
         }
     }
     // for comparing two sort keys
     fn compare_words(a: &[usize], b: &[usize]) -> Ordering {
-        unsafe {
-            for (i, count) in a.iter().enumerate() {
-                if i == b.len() {
-                    return Ordering::Greater;
-                }
-                let count2 = &b.get_unchecked(i);
-                if count > count2 {
-                    return Ordering::Greater;
-                } else if count < count2 {
-                    return Ordering::Less;
-                }
+        for (i, count) in a.iter().enumerate() {
+            match b.get(i) {
+                None => return Ordering::Greater,
+                Some(&count2) => match count.cmp(&count2) {
+                    Ordering::Equal => continue,
+                    other => return other,
+                },
             }
         }
-        if a.len() < b.len() {
-            Ordering::Less
-        } else {
-            Ordering::Equal
-        }
+        a.len().cmp(&b.len())
     }
-    fn index(key: &[usize], sorted_list: &Arc<Vec<(Arc<Vec<usize>>, Arc<CharCount>)>>) -> usize {
-        if sorted_list.len() == 0 {
-            0
-        } else {
-            let mut start = 0;
-            let mut end = sorted_list.len();
-            loop {
-                let delta = end - start;
-                unsafe {
-                    if delta == 1 {
-                        return match Trie::compare_words(key, &sorted_list.get_unchecked(start).0) {
-                            Ordering::Less | Ordering::Equal => start,
-                            _ => end,
-                        };
-                    }
-                    let middle = start + delta / 2;
-                    let middle_key = &sorted_list.get_unchecked(middle).0;
-                    match Trie::compare_words(middle_key, key) {
-                        Ordering::Less => start = middle,
-                        Ordering::Greater => end = middle,
-                        Ordering::Equal => return middle,
-                    }
-                }
-            }
-        }
-    }
-    /// Removes the given word from the trie
+    /// Removes the given word from the trie.
     pub fn remove(&mut self, word: &[usize]) {
-        let n = self.root.clone().remove(word);
-        self.root = if let Some(n) = n {
-            n
-        } else {
-            TrieNodeBuilder::new().build()
-        };
+        match self.root.clone().remove(word) {
+            Some(n) => self.root = n,
+            None => self.root = TrieNode::empty(),
+        }
     }
     /// Produces the words, in their numeric representation, extractable from
     /// a `CharCount` along with the residual `CharCount`s remaining after their
@@ -114,65 +68,51 @@ impl Trie {
         &self,
         cc: Arc<CharCount>,
         sort_key: &[usize],
-        all_words: &bool,
+        all_words: bool,
     ) -> Vec<(Arc<Vec<usize>>, Arc<CharCount>)> {
         let list = if self.use_cache {
             let hashed = if !cc.hashed() {
-                let ref mut mutable = cc.clone();
-                let mut hashed = Arc::make_mut(mutable).clone();
-                hashed.calculate_hash(&self.powers_of_ten);
-                Arc::new(hashed)
+                let mut owned = (*cc).clone();
+                owned.calculate_hash();
+                Arc::new(owned)
             } else {
                 cc.clone()
             };
-            let cached = {
-                let map = self.cache.read().unwrap();
-                map.get(&hashed).map(Arc::clone)
-            };
-            if let Some(list) = cached {
-                list.clone()
-            } else {
-                let list = self.non_caching_words_for(&cc, sort_key, all_words);
-                {
-                    let mut map = self.cache.write().unwrap();
-                    map.insert(hashed, list.clone());
+            let cached = { self.cache.read().get(&hashed).cloned() };
+            match cached {
+                Some(list) => list,
+                None => {
+                    let list = self.non_caching_words_for(&cc, sort_key, all_words);
+                    self.cache.write().insert(hashed, list.clone());
+                    list
                 }
-                list
             }
         } else {
             self.non_caching_words_for(&cc, sort_key, all_words)
         };
-        let mut filtered = Vec::with_capacity(list.len());
-        for &(ref word, ref counts) in &list[Trie::index(sort_key, &list)..] {
+        let start = Trie::index(sort_key, &list);
+        let mut filtered: Vec<(Arc<Vec<usize>>, Arc<CharCount>)> =
+            Vec::with_capacity(list.len() - start);
+        for (word, counts) in &list[start..] {
             filtered.push((word.clone(), counts.clone()));
         }
         if self.shuffle {
-            let mut rng = thread_rng();
-            filtered.shuffle(&mut rng);
+            filtered.shuffle(&mut rand::rng());
         }
         filtered
     }
     // a repeated bit factored out of words_for (necessary after adding caching)
-    fn non_caching_words_for(
-        &self,
-        cc: &CharCount,
-        sort_key: &[usize],
-        all_words: &bool,
-    ) -> Arc<Vec<(Arc<Vec<usize>>, Arc<CharCount>)>> {
+    fn non_caching_words_for(&self, cc: &CharCount, sort_key: &[usize], all_words: bool) -> WordList {
         let mut paired = vec![];
-        let mut seed = Vec::with_capacity(cc.sum);
-        let mut set = cc.to_set();
-        Trie::walk(
-            &self.root,
-            &mut seed,
-            cc,
-            &mut set,
-            0,
+        let mut state = WalkState {
+            seed: Vec::with_capacity(cc.sum),
+            set: cc.to_set(),
             sort_key,
-            !self.use_cache,
-            &mut paired,
-        );
-        if *all_words || set.is_empty() {
+            words: &mut paired,
+        };
+        Trie::walk(&self.root, cc, 0, !self.use_cache, &mut state);
+        let all_used = state.set.is_empty();
+        if all_words || all_used {
             Arc::new(
                 paired
                     .into_iter()
@@ -189,18 +129,18 @@ impl Trie {
     // create a new Trie containing only the words present in the given character count
     pub fn optimize(self, cc: CharCount) -> Trie {
         let mut tnb = TrieNodeBuilder::new();
-        for (word, _) in self.words_for(Arc::new(cc), &Vec::with_capacity(0), &true) {
+        let no_key: &[usize] = &[];
+        for (word, _) in self.words_for(Arc::new(cc), no_key, true) {
             tnb.add(&word);
         }
         Trie::new(tnb.build(), self.translator, self.use_cache, self.shuffle)
     }
-    /// Convert a `ToDo` from a linked list of words in numeric representation
+    /// Convert a `ToDo`'s linked list of words in numeric representation
     /// to a single `String` representing an anagram.
-    pub fn stringify(&self, todo: ToDo) -> String {
+    pub fn stringify(&self, todo: &ToDo) -> String {
         let mut s = String::new();
-        let words = todo.words();
-        for (i, w) in words.into_iter().enumerate() {
-            if let Some(word) = self.translator.etalsnart(&w) {
+        for (i, w) in todo.words().iter().enumerate() {
+            if let Some(word) = self.translator.etalsnart(w.as_slice()) {
                 if i > 0 {
                     s.push(' ');
                 }
@@ -211,161 +151,176 @@ impl Trie {
     }
     // walk the trie, extending an extraction as far as possible from the given
     // `TrieNode`
-    fn walk(
-        node: &TrieNode,
-        seed: &mut Vec<usize>,
-        cc: &CharCount,
-        set: &mut CharSet,
-        level: usize,
-        sort_key: &[usize],
-        sort: bool,
-        words: &mut Vec<(Vec<usize>, CharCount)>,
-    ) {
-        if node.terminal && !seed.is_empty() {
-            words.push((seed.clone(), cc.clone()));
-            set.remove(&seed);
+    fn walk(node: &TrieNode, cc: &CharCount, level: usize, sort: bool, state: &mut WalkState<'_>) {
+        if node.terminal && !state.seed.is_empty() {
+            state.words.push((state.seed.clone(), cc.clone()));
+            state.set.remove(&state.seed);
         }
         if cc.is_empty() {
             return;
         }
-        let mut sorting = sort;
-        let mut sort_char = 0;
-        let start = if !sort || level >= sort_key.len() {
-            sorting = false;
-            cc.first
+        let (start, sorting, sort_char) = if !sort || level >= state.sort_key.len() {
+            (cc.first, false, 0)
         } else {
-            sort_char = sort_key[level];
-            if sort_char < cc.first {
+            let sort_char = state.sort_key[level];
+            let start = if sort_char < cc.first {
                 cc.first
             } else {
                 sort_char
-            }
+            };
+            (start, true, sort_char)
         };
-        for c in start..cc.last {
-            if cc.has(c) {
-                if let Some(t) = node.get(c) {
-                    let mut characters_remaining = cc.clone();
-                    unsafe {
-                        characters_remaining.decrement(c);
-                    }
-                    seed.push(c);
-                    Trie::walk(
-                        t,
-                        seed,
-                        &characters_remaining,
-                        set,
-                        level + 1,
-                        &sort_key,
-                        sorting && (c == sort_char),
-                        words,
-                    );
-                    seed.pop();
-                }
+        let first_child = node.children.partition_point(|(c, _)| (*c as usize) < start);
+        for &(c, ref child) in &node.children[first_child..] {
+            let c = c as usize;
+            if c >= cc.last {
+                break;
             }
+            if !cc.has(c) {
+                continue;
+            }
+            let mut characters_remaining = cc.clone();
+            characters_remaining.decrement(c);
+            state.seed.push(c);
+            Trie::walk(
+                child,
+                &characters_remaining,
+                level + 1,
+                sorting && c == sort_char,
+                state,
+            );
+            state.seed.pop();
+        }
+    }
+    // binary search for the first entry of `sorted_list` whose key is >= `key`
+    fn index(key: &[usize], sorted_list: &[(Arc<Vec<usize>>, Arc<CharCount>)]) -> usize {
+        if sorted_list.is_empty() {
+            return 0;
+        }
+        let mut start = 0;
+        let mut end = sorted_list.len();
+        while end - start > 1 {
+            let middle = start + (end - start) / 2;
+            match Trie::compare_words(&sorted_list[middle].0, key) {
+                Ordering::Less => start = middle,
+                Ordering::Greater => end = middle,
+                Ordering::Equal => return middle,
+            }
+        }
+        match Trie::compare_words(key, &sorted_list[start].0) {
+            Ordering::Less | Ordering::Equal => start,
+            Ordering::Greater => end,
         }
     }
 }
 
-impl Clone for Trie {
-    fn clone(&self) -> Self {
-        Trie {
-            root: self.root.clone(),
-            translator: self.translator.clone(),
-            use_cache: self.use_cache.clone(),
-            shuffle: self.shuffle.clone(),
-            cache: RwLock::new(self.cache.read().unwrap().clone()),
-            empty_list: self.empty_list.clone(),
-            powers_of_ten: self.powers_of_ten.clone(),
-        }
-    }
+/// Mutable state threaded through [`Trie::walk`].
+struct WalkState<'a> {
+    seed: Vec<usize>,
+    set: CharSet,
+    sort_key: &'a [usize],
+    words: &'a mut Vec<(Vec<usize>, CharCount)>,
 }
 
 /// A node in a trie (re`trie`val tree) representing a word list. A `TrieNode`
-/// contains a boolean indicating whether it is the end of a word and a list
-/// of child nodes representing possible continuations of the prefix represented
-/// by the node itself.
-#[derive(PartialEq, Debug, Clone)]
+/// contains a boolean indicating whether it is the end of a word and a sorted
+/// array of `(character index, child)` pairs holding exactly the children that
+/// exist. This keeps nodes compact and cache-friendly even when the alphabet
+/// is large and most slots would be empty in a flat array.
+#[derive(PartialEq, Eq, Debug, Clone)]
 pub struct TrieNode {
     pub terminal: bool,
-    pub children: Box<[Option<TrieNode>]>,
+    children: Box<[(u32, TrieNode)]>,
 }
 
 impl TrieNode {
+    pub fn empty() -> TrieNode {
+        TrieNode {
+            terminal: false,
+            children: Box::default(),
+        }
+    }
     pub fn contains(&self, word: &[usize]) -> bool {
-        if word.is_empty() {
-            self.terminal
-        } else {
-            if let Some(&Some(ref child)) = self.children.get(word[0]) {
-                child.contains(&word[1..])
-            } else {
-                false
-            }
+        match word.split_first() {
+            None => self.terminal,
+            Some((&c, rest)) => self
+                .get(c)
+                .is_some_and(|child| child.contains(rest)),
         }
     }
     fn remove(mut self, word: &[usize]) -> Option<TrieNode> {
         if !self.contains(word) {
-            Some(self)
-        } else {
-            if word.is_empty() {
+            return Some(self);
+        }
+        match word.split_first() {
+            None => {
                 if self.children.is_empty() {
                     None
                 } else {
                     self.terminal = false;
                     Some(self)
                 }
-            } else {
-                let i = word[0];
-                let mut v = self.children.to_vec();
-                let n = v.remove(i).unwrap().remove(&word[1..]);
-                if n.is_none() {
-                    if v.iter().all(|ref o| o.is_none()) {
-                        //
-                        if self.terminal {
-                            self.children = vec![].into_boxed_slice();
-                            Some(self)
+            }
+            Some((&i, rest)) => {
+                let pos = self
+                    .children
+                    .binary_search_by_key(&(i as u32), |(c, _)| *c)
+                    .expect("contains() guarantees the child exists");
+                let child = self.children[pos].1.clone();
+                match child.remove(rest) {
+                    None => {
+                        if self.children.len() == 1 {
+                            if self.terminal {
+                                self.children = Box::default();
+                                Some(self)
+                            } else {
+                                None
+                            }
                         } else {
-                            None
+                            let mut v = std::mem::take(&mut self.children).into_vec();
+                            v.remove(pos);
+                            self.children = v.into_boxed_slice();
+                            Some(self)
                         }
-                    } else {
-                        if i < v.len() {
-                            v.insert(i, n);
-                        }
-                        self.children = v.into_boxed_slice();
+                    }
+                    Some(n) => {
+                        self.children[pos].1 = n;
                         Some(self)
                     }
-                } else {
-                    self.children[i] = n;
-                    Some(self)
                 }
             }
         }
     }
     pub fn size(&self) -> usize {
-        let mut s = 0;
-        s += size_of::<Box<[Option<TrieNode>]>>();
-        for c in self.children.iter() {
-            s += match c {
-                &Some(ref t) => {
-                    s += size_of::<Option<TrieNode>>();
-                    t.size()
-                }
-                &None => size_of::<Option<TrieNode>>(),
-            }
-        }
-        s += size_of::<bool>();
-        s
+        size_of::<TrieNode>()
+            + self
+                .children
+                .iter()
+                .map(|(_, c)| size_of::<(u32, TrieNode)>() + c.size())
+                .sum::<usize>()
     }
     pub fn get(&self, i: usize) -> Option<&TrieNode> {
-        self.children.get(i).and_then(|o| o.as_ref())
+        self.children
+            .binary_search_by_key(&(i as u32), |(c, _)| *c)
+            .ok()
+            .map(|pos| &self.children[pos].1)
     }
 }
+
 /// A disposable stage that launches a `TrieNode`. `TrieNodeBuilder`s maintain
 /// a mutable state and functionality that are not necessary for a completed
-/// `TrieNode`.
+/// `TrieNode`. The builder uses the same compact sorted-pairs layout as the
+/// finished node, so `build` can convert without repacking.
 #[derive(Clone)]
 pub struct TrieNodeBuilder {
     terminal: bool,
-    children: Vec<Option<TrieNodeBuilder>>,
+    children: Vec<(u32, TrieNodeBuilder)>,
+}
+
+impl Default for TrieNodeBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TrieNodeBuilder {
@@ -383,38 +338,138 @@ impl TrieNodeBuilder {
         let children = self
             .children
             .into_iter()
-            .map(|opt| opt.and_then(|c| Some(c.build())))
+            .map(|(i, c)| (i, c.build()))
             .collect::<Vec<_>>()
             .into_boxed_slice();
         TrieNode {
             terminal: self.terminal,
-            children: children,
+            children,
         }
     }
-    fn get(&mut self, i: usize) -> &mut Option<TrieNodeBuilder> {
-        if i >= self.children.len() {
-            self.children.resize(i + 1, None);
-            unsafe {
-                let child = self.children.get_unchecked_mut(i);
-                *child = Some(TrieNodeBuilder::new());
-                child
+    fn get(&mut self, i: u32) -> &mut TrieNodeBuilder {
+        match self.children.binary_search_by_key(&i, |(c, _)| *c) {
+            Ok(pos) => &mut self.children[pos].1,
+            Err(pos) => {
+                self.children.insert(pos, (i, TrieNodeBuilder::new()));
+                &mut self.children[pos].1
             }
-        } else if unsafe { self.children.get_unchecked(i).is_none() } {
-            unsafe {
-                let child = self.children.get_unchecked_mut(i);
-                *child = Some(TrieNodeBuilder::new());
-                child
-            }
-        } else {
-            unsafe { self.children.get_unchecked_mut(i) }
         }
     }
     /// Adds a word to the trie.
     pub fn add(&mut self, word: &[usize]) {
-        if word.is_empty() {
-            self.terminal = true;
-        } else {
-            self.get(word[0]).as_mut().unwrap().add(&word[1..]);
+        match word.split_first() {
+            None => self.terminal = true,
+            Some((&c, rest)) => self.get(c as u32).add(rest),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::normalize;
+
+    fn trie_from(words: &[&str]) -> Trie {
+        let translator = Translator::new(normalize, words.iter().copied());
+        let mut b = TrieNodeBuilder::new();
+        for w in words {
+            b.add(&translator.translate(w).unwrap());
+        }
+        Trie::new(b.build(), translator, false, false)
+    }
+
+    fn word(trie: &Trie, w: &str) -> Vec<usize> {
+        trie.translator.translate(w).unwrap()
+    }
+
+    #[test]
+    fn trie_contains_what_was_added() {
+        let t = trie_from(&["cat", "car", "cart", "dog"]);
+        assert!(t.root.contains(&word(&t, "cat")));
+        assert!(t.root.contains(&word(&t, "cart")));
+        assert!(!t.root.contains(&word(&t, "ca")));
+        assert!(!t.root.contains(&word(&t, "act")));
+    }
+
+    #[test]
+    fn trie_remove_deletes_words() {
+        let mut t = trie_from(&["cat", "car", "cart", "dog"]);
+        t.remove(&word(&t, "car"));
+        assert!(!t.root.contains(&word(&t, "car")));
+        assert!(t.root.contains(&word(&t, "cart"))); // "car" prefix remains via "cart"
+        assert!(t.root.contains(&word(&t, "cat")));
+        t.remove(&word(&t, "cart"));
+        assert!(!t.root.contains(&word(&t, "cart")));
+        t.remove(&word(&t, "cat"));
+        assert!(!t.root.contains(&word(&t, "cat")));
+        assert!(t.root.contains(&word(&t, "dog")));
+    }
+
+    #[test]
+    fn words_for_finds_extractable_words() {
+        let t = trie_from(&["a", "at", "ta", "eat", "tea"]);
+        let cc = Arc::new(t.translator.count("eat").unwrap());
+        let found = t.words_for(cc, &[], true);
+        let mut words: Vec<String> = found
+            .iter()
+            .map(|(w, _)| t.translator.etalsnart(w).unwrap())
+            .collect();
+        words.sort();
+        assert_eq!(words, vec!["a", "at", "eat", "ta", "tea"]);
+    }
+
+    #[test]
+    fn words_for_respects_sort_key() {
+        let t = trie_from(&["a", "at", "ta", "eat", "tea"]);
+        let cc = Arc::new(t.translator.count("eat").unwrap());
+        let all = t.words_for(cc.clone(), &[], true);
+        let key = all[0].0.clone(); // smallest word as sort key
+        let rest = t.words_for(cc, &key, true);
+        assert_eq!(rest.len(), all.len());
+    }
+
+    #[test]
+    fn optimize_keeps_only_relevant_words() {
+        let t = trie_from(&["cat", "dog", "act"]);
+        let cc = t.translator.count("cat").unwrap();
+        let opt = t.optimize(cc);
+        assert!(opt.root.contains(&word(&opt, "cat")));
+        assert!(opt.root.contains(&word(&opt, "act")));
+        assert!(!opt.root.contains(&word(&opt, "dog")));
+    }
+
+    #[test]
+    fn cache_is_shared_between_clones() {
+        let t = trie_from(&["cat", "act"]);
+        let cc = Arc::new(t.translator.count("cat").unwrap());
+        let t_cached = Trie::new(t.root.clone(), t.translator.clone(), true, false);
+        let _ = t_cached.words_for(cc.clone(), &[], true);
+        let clone = t_cached.clone();
+        // the clone must share the cache with the original
+        assert!(Arc::ptr_eq(&t_cached.cache, &clone.cache));
+        let again = clone.words_for(cc, &[], true);
+        assert_eq!(again.len(), 2);
+    }
+
+    #[test]
+    fn large_alphabet_still_works() {
+        // more than 64 distinct characters exercises indices beyond a u64 mask
+        let chars: Vec<String> = (0..201u32)
+            .map(|i| char::from_u32(0x4E00 + i).unwrap().to_string())
+            .collect();
+        let refs: Vec<&str> = chars.iter().map(|s| s.as_str()).collect();
+        let translator = Translator::new(normalize, refs.into_iter());
+        let mut b = TrieNodeBuilder::new();
+        // add all but the last character as words
+        for w in &chars[..200] {
+            b.add(&translator.translate(w).unwrap());
+        }
+        let t = Trie::new(b.build(), translator.clone(), false, false);
+        for w in &chars[..200] {
+            assert!(t.root.contains(&translator.translate(w).unwrap()));
+        }
+        // the last character is in the alphabet but was never added
+        let idx = translator.translate(&chars[200]).unwrap();
+        assert!(!t.root.contains(&idx));
     }
 }

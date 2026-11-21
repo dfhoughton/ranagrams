@@ -1,9 +1,10 @@
-//! thread model
+//! Thread model.
 
+use parking_lot::Mutex;
 use std::cmp;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread::{self, Builder};
 
 /// Messages the monitor thread sends to worker threads to control their
@@ -28,8 +29,8 @@ enum WorkerMessage {
 /// to see whether it can be shipped. If not, they improve it, making some
 /// number of improved items.
 pub trait WorkerFun<I: Send + 'static>: Send + Sync + 'static {
-    fn improve(&self, I) -> Vec<I>;
-    fn inspect(&self, &I) -> bool;
+    fn improve(&self, item: I) -> Vec<I>;
+    fn inspect(&self, item: &I) -> bool;
 }
 
 /// Start the factory going. The `roster` is the number of workers. The
@@ -49,12 +50,8 @@ where
     W: WorkerFun<I>,
 {
     // set up work sharing mechanism
-    if roster == 0 {
-        panic!("roster must be greater than 0");
-    }
-    if slop_factor == 0 {
-        panic!("slop_factor must be greater than 0");
-    }
+    assert!(roster > 0, "roster must be greater than 0");
+    assert!(slop_factor > 0, "slop_factor must be greater than 0");
     let maximum_shared = roster * slop_factor;
     let threshold = roster;
     let had = Arc::new(AtomicUsize::new(materials.len()));
@@ -83,6 +80,7 @@ where
     (truck, kill_switch)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn work<I, W>(
     i: usize,
     had: Arc<AtomicUsize>,
@@ -99,8 +97,8 @@ fn work<I, W>(
     W: WorkerFun<I>,
 {
     let (worker, in_box) = mpsc::channel::<BossMessage>();
-    workers.lock().unwrap().push(worker);
-    let bob = Builder::new().name(format!("{}", i).into());
+    workers.lock().push(worker);
+    let bob = Builder::new().name(format!("worker-{i}"));
     bob.spawn(move || {
         let mut hopper = vec![];
         for message in in_box {
@@ -111,10 +109,9 @@ fn work<I, W>(
                 manager.send(WorkerMessage::Slain).ok();
                 break;
             }
-            while let Some(stuff) = {
-                let mut temp = belt.lock().unwrap();
-                temp.pop()
-            } {
+            // NB: the block ensures the belt guard is dropped before the
+            // loop body runs (the body locks the belt again when tithing)
+            while let Some(stuff) = { belt.lock().pop() } {
                 // push the stuff into the owned queue and work off that
                 hopper.push(stuff);
                 had.fetch_sub(1, Ordering::Relaxed);
@@ -134,12 +131,12 @@ fn work<I, W>(
                                 let mut tithe =
                                     cmp::min(own - 1, maximum_shared - currently_shared);
                                 had.fetch_add(tithe, Ordering::Relaxed);
-                                let mut belt = belt.lock().unwrap();
-                                if widgets.len() > 0 {
+                                let mut belt = belt.lock();
+                                if !widgets.is_empty() {
                                     if widgets.len() <= tithe {
                                         tithe -= widgets.len();
-                                        for _ in 0..widgets.len() {
-                                            belt.push(widgets.pop().unwrap());
+                                        while let Some(w) = widgets.pop() {
+                                            belt.push(w);
                                         }
                                     } else {
                                         for _ in 0..tithe {
@@ -175,25 +172,25 @@ fn supervize<I>(
     I: Send + 'static,
 {
     let mut idled: Vec<usize> = Vec::with_capacity(roster);
-    for w in workers.lock().unwrap().iter() {
+    for w in workers.lock().iter() {
         w.send(BossMessage::Go).ok();
     }
     for message in stamps {
         match message {
             WorkerMessage::Slain => {
                 container.send(None).ok();
-                let foo = workers.lock().unwrap();
+                let roster = workers.lock();
                 for &i in idled.iter() {
-                    if let Some(w) = foo.get(i) {
+                    if let Some(w) = roster.get(i) {
                         w.send(BossMessage::Go).ok();
                     }
                 }
                 break;
             }
             WorkerMessage::WakeUp => {
-                let foo = workers.lock().unwrap();
+                let roster = workers.lock();
                 for &i in idled.iter() {
-                    if let Some(w) = foo.get(i) {
+                    if let Some(w) = roster.get(i) {
                         w.send(BossMessage::Go).ok();
                     }
                 }
@@ -203,11 +200,68 @@ fn supervize<I>(
                 idled.push(i);
                 if idled.len() == roster {
                     container.send(None).ok();
-                    for worker in workers.lock().unwrap().iter() {
+                    for worker in workers.lock().iter() {
                         worker.send(BossMessage::Stop).ok();
                     }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A worker that counts numbers down to zero; `inspect` ships zeroes.
+    struct CountDown;
+
+    impl WorkerFun<usize> for CountDown {
+        fn improve(&self, item: usize) -> Vec<usize> {
+            if item > 0 {
+                vec![item - 1]
+            } else {
+                vec![]
+            }
+        }
+        fn inspect(&self, item: &usize) -> bool {
+            *item == 0
+        }
+    }
+
+    #[test]
+    fn factory_shipped_items_are_terminal() {
+        let (messages, kill_switch) = manufacture(4, 2, vec![5, 3, 1], Arc::new(CountDown));
+        let mut shipped = vec![];
+        for m in messages {
+            match m {
+                Some(n) => shipped.push(n),
+                None => break,
+            }
+        }
+        kill_switch.store(true, Ordering::Relaxed);
+        shipped.sort_unstable();
+        assert_eq!(shipped, vec![0, 0, 0]);
+    }
+
+    #[test]
+    fn factory_kill_switch_stops_output() {
+        let (messages, kill_switch) = manufacture(2, 2, vec![10], Arc::new(CountDown));
+        kill_switch.store(true, Ordering::Relaxed);
+        // drain whatever arrives; must terminate (None sent on Slain)
+        let mut count = 0;
+        for m in messages {
+            if m.is_none() {
+                break;
+            }
+            count += 1;
+        }
+        assert!(count <= 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "roster must be greater than 0")]
+    fn factory_rejects_empty_roster() {
+        let _ = manufacture(0, 1, vec![1], Arc::new(CountDown));
     }
 }

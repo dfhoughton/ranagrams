@@ -1,120 +1,85 @@
-//! command line specification and usage information
+//! Command line specification and usage information.
 
-extern crate clap;
-use self::clap::{App, Arg};
+use clap::{Parser, ValueHint};
+use std::num::NonZero;
+use std::thread::available_parallelism;
 
-pub fn parse<'a>(cpus: &'a str, dictionary: Option<&'a str>) -> App<'a, 'a> {
-    let mut dictionary_argument = Arg::with_name("dictionary")
-        .short("d")
-        .long("dictionary")
-        .value_name("file")
-        .help("A line-delimited list of words usable in anagrams")
-        .takes_value(true);
-    if let Some(file) = dictionary {
-        dictionary_argument = dictionary_argument.default_value(file);
+/// Ego sum.
+pub const RIBBIT: &str = include_str!("../rana.txt");
+
+/// The default number of threads: one per available core, falling back to 1.
+fn default_threads() -> usize {
+    available_parallelism().map(NonZero::get).unwrap_or(1)
+}
+
+/// Parser for `--minimum-word-length`: positive integers only.
+fn parse_positive_usize(s: &str) -> Result<usize, String> {
+    match s.parse::<usize>() {
+        Ok(0) => Err("minimum word length must be positive".to_string()),
+        Ok(n) => Ok(n),
+        Err(e) => Err(e.to_string()),
     }
-    App::new("rana")
-        .version(crate_version!())
-        .author(crate_authors!(", "))
-        .about(crate_description!())
-        .arg(dictionary_argument)
-        .arg(
-            Arg::with_name("set")
-                .short("w")
-                .long("words-in")
-                .display_order(1)
-                .help("Returns the set of words composable from the letters in the input phrase"),
-        )
-        .arg(
-            Arg::with_name("strict")
-                .long("strict")
-                .requires("set")
-                .display_order(2)
-                .help("When finding --words-in, returns only words that occur in some anagram"),
-        )
-        .arg(
-            Arg::with_name("prove")
-                .long("prove")
-                .requires("set")
-                .display_order(3)
-                .help("Like --strict, but emits a phrase proving this word occurs in an anagram."),
-        )
-        .arg(
-            Arg::with_name("include")
-                .short("i")
-                .long("include")
-                .value_name("word")
-                .help("Include this word in the anagrams")
-                .takes_value(true)
-                .empty_values(false)
-                .multiple(true)
-                .number_of_values(1),
-        )
-        .arg(
-            Arg::with_name("exclude")
-                .short("x")
-                .long("exclude")
-                .value_name("word")
-                .help("Exclude this word from anagrams")
-                .takes_value(true)
-                .empty_values(false)
-                .multiple(true)
-                .number_of_values(1),
-        )
-        .arg(
-            Arg::with_name("threads")
-                .short("t")
-                .long("threads")
-                .takes_value(true)
-                .empty_values(false)
-                .default_value(cpus)
-                .value_name("n")
-                .help("The number of threads to use during anagram collection"),
-        )
-        .arg(
-            Arg::with_name("limit")
-                .short("l")
-                .long("limit")
-                .takes_value(true)
-                .empty_values(false)
-                .value_name("n")
-                .help("Only find this many anagrams")
-                .conflicts_with("set"),
-        )
-        .arg(
-            Arg::with_name("min")
-                .short("m")
-                .long("minimum-word-length")
-                .takes_value(true)
-                .empty_values(false)
-                .value_name("n")
-                .help("Words in anagrams must be at least this long"),
-        )
-        .arg(
-            Arg::with_name("phrase")
-                .value_name("word")
-                .multiple(true)
-                .required_unless_one(&["long-help", "ribbit"])
-                .help("The words for which you want an anagram"),
-        )
-        .arg(
-            Arg::with_name("no_cache")
-                .short("C")
-                .long("no-cache")
-                .help("Do not cache partial results (this saves memory and costs speed)"),
-        )
-        .arg(
-            Arg::with_name("random")
-                .short("r")
-                .long("random")
-                .help("(Partially) shuffle order of discovery"),
-        )
-        .arg(
-            Arg::with_name("long-help")
-                .long("help-long")
-                .help("Prints *detailed* help information"),
-        )
-        .arg(Arg::with_name("ribbit").long("ribbit").help("Ego sum"))
+}
+
+/// Anagram discovery tool.
+#[derive(Parser, Debug)]
+#[command(name = "rana", version, author, about)]
+pub struct Cli {
+    /// A line-delimited list of words usable in anagrams [default: ~/.anagram-dictionary.txt]
+    #[arg(short, long, value_name = "file", value_hint = ValueHint::FilePath)]
+    pub dictionary: Option<String>,
+
+    /// Returns the set of words composable from the letters in the input phrase
+    #[arg(short = 'w', long = "words-in", display_order = 1)]
+    pub set: bool,
+
+    /// When finding --words-in, returns only words that occur in some anagram
+    #[arg(long, requires = "set", display_order = 2)]
+    pub strict: bool,
+
+    /// Like --strict, but emits a phrase proving this word occurs in an anagram
+    #[arg(long, requires = "set", display_order = 3)]
+    pub prove: bool,
+
+    /// Include this word in the anagrams
+    #[arg(short = 'i', long, value_name = "word", num_args = 1)]
+    pub include: Vec<String>,
+
+    /// Exclude this word from anagrams
+    #[arg(short = 'x', long, value_name = "word", num_args = 1)]
+    pub exclude: Vec<String>,
+
+    /// The number of threads to use during anagram collection
+    #[arg(short = 't', long, value_name = "n", default_value_t = default_threads())]
+    pub threads: usize,
+
+    /// Only find this many anagrams
+    #[arg(short = 'l', long, value_name = "n", conflicts_with = "set")]
+    pub limit: Option<usize>,
+
+    /// Words in anagrams must be at least this long
+    #[arg(short = 'm', long = "minimum-word-length", value_name = "n", value_parser = parse_positive_usize)]
+    pub min: Option<usize>,
+
+    /// The words for which you want an anagram
+    #[arg(value_name = "word", required_unless_present_any = ["help_long", "ribbit"])]
+    pub phrase: Vec<String>,
+
+    /// Do not cache partial results (this saves memory and costs speed)
+    #[arg(short = 'C', long = "no-cache")]
+    pub no_cache: bool,
+
+    /// (Partially) shuffle order of discovery
+    #[arg(short = 'r', long)]
+    pub random: bool,
+
+    /// Prints *detailed* help information
+    #[arg(long)]
+    pub help_long: bool,
+
+    /// Ego sum
+    #[arg(long)]
+    pub ribbit: bool,
 }
 
 pub fn long_help() -> String {
@@ -181,12 +146,12 @@ things going on, you can limit the number of available threads to reduce the
 load your kernel has to deal with.
 
 Rana also uses a dynamic programming algorithm to reduce the complexity of
-finding algorithms for large phrases. This is probably unnecessary for short
+finding anagrams for large phrases. This is probably unnecessary for short
 phrases, though rana provides no lower limit. For larger phrases, like the
 complete alphabet, the cache used by the dynamic programming algorithm may grow
-so large that the process crashes. If you turn off the cache rana will use
-a constant amount of memory, though it may take considerably longer to find all
-anagrams.
+so large that the process runs out of memory. If you turn off the cache rana will
+use a constant amount of memory, though it may take considerably longer to find
+all anagrams.
 
 Text Normalization
 
@@ -199,7 +164,7 @@ Here is the actual code that does this:
             .to_lowercase()
             .chars()
             .filter(|c| c.is_alphabetic())
-            .collect::<String>()
+            .collect()
     }
 
 I have not tested what this will do for something like ß or Í. You may want to
@@ -207,23 +172,11 @@ normalize the text yourself before you give it to rana.
 
 NOTE:
 
-The caching algorithm treats character counts as long base-10 numbers. So, for
-example, "cat" might be 111 if "c" is 100s, "a" is 10s, and "t" is 1s. Then
-"cad" might be 1110 -- "d" is 1000s, and there is one of them, but there is no
-"t", so the 1s place is 0. If you have a phrase, like
-
-    "Dhrtaraashtra uvaaca, dharmakshetre kurukshetre samavetaa yuyutsavah"
-
-which has 15 a's, the "a" count has to be represented as 5 -- 15 mod 10 is 5. In
-other words, there isn't space in the a's column of the number for all the a's
-in the phrase. It is unlikely that this will ever cause trouble, because for a
-particular phrase you are unlikely to be encounter two sets of character counts
-during processing that have different counts but the same code. Also, a phrase
-this size will consume so much cache space that the process will probably crash
-before you encounter this collision.
-
-Another consideration with caching is that this scheme can only accommodate
-alphabets up to 38 characters in size.
+The cache keys character counts by a 128-bit polynomial hash of the counts
+vector, so it is not limited to small alphabets and cannot confuse two
+different counts that happen to share a digit pattern. Equality checks still
+compare the full counts, so a hash collision could never produce a wrong
+result.
 "#
     .to_string()
 }
