@@ -1,5 +1,12 @@
 # Change Log
 
+## 2.0.1 *2026-12-13*
+* no user-facing changes; this release exists to ship the new automated Homebrew bottling pipeline
+* added a `Release` GitHub Actions workflow (`.github/workflows/release.yml`) that, on a version tag push, builds Homebrew bottles for macOS (arm64 and x86_64) and Linux (x86_64), attaches them to the GitHub release, and updates `Formula/ranagrams.rb` in the `dfhoughton/homebrew-tap` tap automatically (via the `HOMEBREW_TAP_TOKEN` secret)
+* added a CI workflow (`.github/workflows/ci.yml`): fmt, clippy `-D warnings`, tests, release build on Linux/macOS/Windows with stable and MSRV toolchains
+* added a homebrew tap to the Installation section of the README; created the initial `Formula/ranagrams.rb` in `dfhoughton/homebrew-tap`
+* removed redundant `homepage` from `Cargo.toml`; code formatted with `cargo fmt`
+
 ## 2.0 *2026-11-21*
 * edition 2024, MSRV 1.85
 * clap 2 -> clap 4 (derive API); typed options parsed by clap itself

@@ -1,11 +1,10 @@
 [package]
 name = "ranagrams"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2024"
 rust-version = "1.85"
 authors = ["dfhoughton <dfhoughton@gmail.com>", "jwmhjwmh@gmail.com"]
 description = "anagram discovery tool"
-homepage = "https://github.com/dfhoughton/ranagrams"
 repository = "https://github.com/dfhoughton/ranagrams"
 readme = "README.md"
 keywords = ["anagram", "language", "game"]

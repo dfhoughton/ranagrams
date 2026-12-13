@@ -145,6 +145,10 @@ Rana is available on `crates.io`, so you can install it with a
 
     cargo install ranagrams
 
+There is also a [homebrew](https://brew.sh/) tap with prebuilt bottles:
+
+    brew install dfhoughton/tap/ranagrams
+
 You can also clone or copy this project to your machine and run
 `cargo build --release` in its directory. This will produce an executable called
 `target/release/rana`. This requires Rust 1.85 or later (edition 2024). To use

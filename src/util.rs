@@ -469,9 +469,17 @@ mod tests {
         let cc = translator().count("").unwrap();
         let seed = Arc::new(ToDo::seed(cc));
         let w1 = Arc::new(vec![0usize]);
-        let t1 = Arc::new(ToDo::new(seed.clone(), w1.clone(), Arc::new(translator().count("").unwrap())));
+        let t1 = Arc::new(ToDo::new(
+            seed.clone(),
+            w1.clone(),
+            Arc::new(translator().count("").unwrap()),
+        ));
         let w2 = Arc::new(vec![1usize]);
-        let t2 = ToDo::new(t1.clone(), w2.clone(), Arc::new(translator().count("").unwrap()));
+        let t2 = ToDo::new(
+            t1.clone(),
+            w2.clone(),
+            Arc::new(translator().count("").unwrap()),
+        );
         let words = t2.words();
         assert_eq!(words.len(), 2);
         assert!(Arc::ptr_eq(&words[0], &w2)); // most recent first

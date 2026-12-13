@@ -8,7 +8,7 @@
 //! ```
 
 use ranagrams::trie::TrieNodeBuilder;
-use ranagrams::util::{normalize, Translator};
+use ranagrams::util::{Translator, normalize};
 
 fn main() {
     let path = std::env::args()

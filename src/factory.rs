@@ -2,9 +2,9 @@
 
 use parking_lot::Mutex;
 use std::cmp;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
 use std::thread::{self, Builder};
 
 /// Messages the monitor thread sends to worker threads to control their
@@ -218,11 +218,7 @@ mod tests {
 
     impl WorkerFun<usize> for CountDown {
         fn improve(&self, item: usize) -> Vec<usize> {
-            if item > 0 {
-                vec![item - 1]
-            } else {
-                vec![]
-            }
+            if item > 0 { vec![item - 1] } else { vec![] }
         }
         fn inspect(&self, item: &usize) -> bool {
             *item == 0

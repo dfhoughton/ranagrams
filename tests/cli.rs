@@ -48,7 +48,11 @@ const EAT_ANAGRAMS: [&str; 7] = ["ate", "e at", "e ta", "eat", "eta", "tae", "te
 fn anagrams_of_eat() {
     let dict = wordlist("eat", SMALL_DICT);
     let out = run(&["-d", &dict_arg(&dict), "eat"]);
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(sorted_stdout(&out), EAT_ANAGRAMS);
 }
 
@@ -88,10 +92,16 @@ fn words_in_strict_keeps_usable_words() {
 fn prove_emits_proof_phrases() {
     let dict = wordlist("prove", "ab\nba\nc\nabc\n");
     let out = run(&["-d", &dict_arg(&dict), "-w", "--prove", "abc"]);
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(
         stdout_lines(&out),
-        vec!["ab", "\tab c", "abc", "\tabc ", "ba", "\tba c", "c", "\tba c"]
+        vec![
+            "ab", "\tab c", "abc", "\tabc ", "ba", "\tba c", "c", "\tba c"
+        ]
     );
 }
 
@@ -108,7 +118,10 @@ fn exclude_removes_words() {
     let dict = wordlist("exclude", SMALL_DICT);
     let out = run(&["-d", &dict_arg(&dict), "-x", "tea", "-x", "tae", "eat"]);
     assert!(out.status.success());
-    assert_eq!(sorted_stdout(&out), vec!["ate", "e at", "e ta", "eat", "eta"]);
+    assert_eq!(
+        sorted_stdout(&out),
+        vec!["ate", "e at", "e ta", "eat", "eta"]
+    );
 }
 
 #[test]
@@ -154,7 +167,10 @@ fn unknown_character_is_an_error() {
     let out = run(&["-d", &dict_arg(&dict), "eatz"]);
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("not present in any word in dictionary"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("not present in any word in dictionary"),
+        "stderr: {stderr}"
+    );
     assert!(stderr.contains("eat-->z"), "stderr: {stderr}");
 }
 
@@ -207,7 +223,11 @@ fn normalization_ignores_case_and_punctuation() {
 fn english_wordlist_rotten_apple() {
     let dict = concat!(env!("CARGO_MANIFEST_DIR"), "/wordlists/english.txt");
     let out = run(&["-d", dict, "rotten apple"]);
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(stdout_lines(&out).len(), 2695);
 }
 

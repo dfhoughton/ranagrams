@@ -4,13 +4,13 @@
 use crate::cli::{self, Cli};
 use crate::factory::{self, WorkerFun};
 use crate::trie::{Trie, TrieNodeBuilder};
-use crate::util::{normalize, ToDo, Translator};
+use crate::util::{ToDo, Translator, normalize};
 use clap::CommandFactory;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::process::ExitCode;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 /// An error that should be reported to the user, exiting with a failure code.
 #[derive(Debug)]
@@ -160,7 +160,8 @@ fn run_set(
                     cc.subtract(&usizes);
                     let materials = vec![ToDo::seed(cc)];
                     let noah = Arc::new(AnagramFun { root: trie.clone() });
-                    let (messages, kill_switch) = factory::manufacture(threads, 3, materials, noah.clone());
+                    let (messages, kill_switch) =
+                        factory::manufacture(threads, 3, materials, noah.clone());
                     if let Some(Some(done)) = messages.iter().next() {
                         kill_switch.store(true, Ordering::Relaxed);
                         println!("{word}");
@@ -174,7 +175,10 @@ fn run_set(
                         } else {
                             // only do this if we're not proving, because we aren't always saving the proof in the cache
                             for ow in words_in_word(&word, noah.clone(), threads)? {
-                                if ow.len() >= min_word_length && ow > word && !cache.contains_key(&ow) {
+                                if ow.len() >= min_word_length
+                                    && ow > word
+                                    && !cache.contains_key(&ow)
+                                {
                                     cache.insert(ow, s.clone());
                                 }
                             }
@@ -186,7 +190,10 @@ fn run_set(
                                 }
                             } else {
                                 for ow in words_in_word(other_word, noah.clone(), threads)? {
-                                    if ow.len() >= min_word_length && ow > word && !cache.contains_key(&ow) {
+                                    if ow.len() >= min_word_length
+                                        && ow > word
+                                        && !cache.contains_key(&ow)
+                                    {
                                         cache.insert(ow, s.clone());
                                     }
                                 }
@@ -214,7 +221,11 @@ fn run_set(
 }
 
 /// The default mode: enumerate anagrams of the phrase.
-fn run_anagrams(mode: &AnagramMode<'_>, trie: Trie, cc: crate::util::CharCount) -> AppResult<ExitCode> {
+fn run_anagrams(
+    mode: &AnagramMode<'_>,
+    trie: Trie,
+    cc: crate::util::CharCount,
+) -> AppResult<ExitCode> {
     let prefixed = !mode.prefix.is_empty();
     let use_limit = mode.limit.is_some();
     let limit = mode.limit.unwrap_or(0);
@@ -286,9 +297,7 @@ fn make_trie(opts: &Cli, minimum_word_length: usize) -> AppResult<Trie> {
         .clone()
         .or_else(default_dictionary)
         .ok_or_else(|| {
-            AppError(
-                "no dictionary given and no home directory found; pass -d <file>".to_string(),
-            )
+            AppError("no dictionary given and no home directory found; pass -d <file>".to_string())
         })?;
     let strings = std::fs::read_to_string(&dictionary)
         .map_err(|why| AppError(format!("could not read dictionary `{dictionary}`: {why}")))?;

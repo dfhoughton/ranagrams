@@ -1,12 +1,12 @@
 //! Efficient representation of word lists.
 
+use crate::util::{CharCount, CharSet, ToDo, Translator};
 use parking_lot::RwLock;
 use rand::seq::SliceRandom;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::mem::size_of;
 use std::sync::Arc;
-use crate::util::{CharCount, CharSet, ToDo, Translator};
 
 /// The cached result of extracting words from a `CharCount`: pairs of a word
 /// (in numeric representation) and the residual `CharCount`.
@@ -102,7 +102,12 @@ impl Trie {
         filtered
     }
     // a repeated bit factored out of words_for (necessary after adding caching)
-    fn non_caching_words_for(&self, cc: &CharCount, sort_key: &[usize], all_words: bool) -> WordList {
+    fn non_caching_words_for(
+        &self,
+        cc: &CharCount,
+        sort_key: &[usize],
+        all_words: bool,
+    ) -> WordList {
         let mut paired = vec![];
         let mut state = WalkState {
             seed: Vec::with_capacity(cc.sum),
@@ -170,7 +175,9 @@ impl Trie {
             };
             (start, true, sort_char)
         };
-        let first_child = node.children.partition_point(|(c, _)| (*c as usize) < start);
+        let first_child = node
+            .children
+            .partition_point(|(c, _)| (*c as usize) < start);
         for &(c, ref child) in &node.children[first_child..] {
             let c = c as usize;
             if c >= cc.last {
@@ -243,9 +250,7 @@ impl TrieNode {
     pub fn contains(&self, word: &[usize]) -> bool {
         match word.split_first() {
             None => self.terminal,
-            Some((&c, rest)) => self
-                .get(c)
-                .is_some_and(|child| child.contains(rest)),
+            Some((&c, rest)) => self.get(c).is_some_and(|child| child.contains(rest)),
         }
     }
     fn remove(mut self, word: &[usize]) -> Option<TrieNode> {
